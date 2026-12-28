@@ -1,0 +1,155 @@
+// 星河点歌 Cloudflare Worker 版（Webhook 回调，24 小时在线）
+// QQ 开放平台 -> POST /webhook -> 搜星河接口 -> 图文卡片回群
+// 机密（Worker secrets）：QQBOT_SECRET、FEISHU_WEBHOOK_URL
+// 变量：QQBOT_APPID、DIANGE_GROUPS（group_openid 逗号分隔）
+
+const XINGHE_API = "https://xinghe.victorhkok.cn";
+let tokenCache = { value: "", expires: 0};
+let keyCache = null;
+
+function hex(buf) {
+return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function unhex(s) {
+const out = new Uint8Array(s.length / 2);
+for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+return out;
+}
+
+async function deriveKeys(secret) {
+if (keyCache) return keyCache;
+let seedStr = secret;
+while (seedStr.length < 32) seedStr += seedStr;
+const seed = new TextEncoder().encode(seedStr.slice(0, 32));
+const prefix = unhex("302e020100300506032b657004220420");
+const pkcs8 = new Uint8Array(prefix.length + seed.length);
+pkcs8.set(prefix); pkcs8.set(seed, prefix.length);
+const priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519"}, true, ["sign"]);
+const jwk = await crypto.subtle.exportKey("jwk", priv);
+const pubRaw = Uint8Array.from(atob(jwk.x.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const pub = await crypto.subtle.importKey("raw", pubRaw, { name: "Ed25519"}, false, ["verify"]);
+keyCache = { priv, pub};
+return keyCache;
+}
+
+async function feishuAlert(env, text) {
+if (!env.FEISHU_WEBHOOK_URL) return;
+try {
+await fetch(env.FEISHU_WEBHOOK_URL, {
+method: "POST",
+headers: { "Content-Type": "application/json"},
+body: JSON.stringify({ msg_type: "text", content: { text: `【星河点歌故障】${text}`}}),
+});
+} catch (e) { /* ignore */}
+}
+
+async function accessToken(env) {
+if (tokenCache.value && Date.now() < tokenCache.expires) return tokenCache.value;
+const r = await fetch("https://bots.qq.com/app/getAppAccessToken", {
+method: "POST",
+headers: { "Content-Type": "application/json"},
+body: JSON.stringify({ appId: env.QQBOT_APPID, clientSecret: env.QQBOT_SECRET}),
+});
+const data = await r.json();
+tokenCache = { value: data.access_token, expires: Date.now() + (data.expires_in - 300) * 1000};
+return tokenCache.value;
+}
+
+const norm = (s) => String(s || "").replace(/[\s\-_·・()（）\[\]]+/g, "").toLowerCase();
+
+function pickSong(songs, keyword) {
+const kw = norm(keyword);
+let best = null, bestScore = -1e9;
+(songs || []).forEach((s, i) => {
+if (!s.id ||!s.name) return;
+const name = norm(s.name), artists = norm(s.artists);
+let v = name === kw? 100: name && kw.includes(name)? 60: 0;
+if (artists && kw.includes(artists)) v += 50;
+if (s.duration > 0 && s.duration < 60) v -= 40;
+v -= i * 0.01;
+if (v > bestScore) { bestScore = v; best = s;}
+});
+return best;
+}
+
+async function search(keyword, platform) {
+const q = new URLSearchParams({ q: keyword, limit: "10", platform});
+const r = await fetch(`${XINGHE_API}/api/search?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
+const data = await r.json();
+return (data.data || {}).songs || [];
+}
+
+async function handleDiange(env, event) {
+const content = String(event.content || "").replace(/<@[^>]+>/g, "").trim();
+const m = content.match(/^点歌\s*(.+)$/);
+if (!m) return;
+const keyword = m[1].trim().slice(0, 50);
+const group = event.group_openid || (event.group || {}).id;
+const allowed = (env.DIANGE_GROUPS || "").split(",").map((s) => s.trim()).filter(Boolean);
+if (allowed.length &&!allowed.includes(group)) return;
+
+let song = pickSong(await search(keyword, "qq"), keyword), platform = "qq";
+if (!song) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
+
+let payload;
+if (!song) {
+payload = { msg_type: 0, msg_id: event.id, content: `没找到「${keyword}」，换个歌名或加上歌手试试`};
+} else {
+const url = platform === "qq"
+? `https://y.qq.com/n/ryqq/songDetail/${song.id}`
+: `https://music.163.com/song?id=${song.id}`;
+const source = platform === "qq"? "QQ音乐": "网易云音乐";
+payload = {
+msg_type: 8, msg_id: event.id,
+card: { type: "tuwen", content: {
+title: String(song.name).slice(0, 50),
+description: `${song.artists || ""} · ${source}，点击播放`.slice(0, 200),
+url, pic_url: song.pic || "https://xinghe.victorhkok.cn/favicon.ico",
+}},
+};
+}
+const token = await accessToken(env);
+const r = await fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
+method: "POST",
+headers: { "Content-Type": "application/json", Authorization: `QQBot ${token}`},
+body: JSON.stringify(payload),
+});
+if (!r.ok) await feishuAlert(env, `卡片发送失败 HTTP ${r.status}`);
+}
+
+export default {
+async fetch(req, env, ctx) {
+const url = new URL(req.url);
+if (req.method === "GET") return new Response("xinghe-diange worker ok");
+if (url.pathname!== "/webhook") return new Response("not found", { status: 404});
+const raw = await req.text();
+let payload;
+try { payload = JSON.parse(raw);} catch { return new Response("bad json", { status: 400});}
+const { priv, pub} = await deriveKeys(env.QQBOT_SECRET);
+
+if (payload.op === 13) {
+const { plain_token, event_ts} = payload.d || {};
+if (!/^[A-Za-z0-9_-]{1,128}$/.test(plain_token || "") ||!/^\d{1,20}$/.test(String(event_ts || ""))) {
+return new Response("bad validation", { status: 400});
+}
+const sig = await crypto.subtle.sign("Ed25519", priv, new TextEncoder().encode(String(event_ts) + plain_token));
+return Response.json({ plain_token, signature: hex(sig)});
+}
+if (payload.op === 1) return Response.json({ op: 11, d: payload.d});
+
+// op 0 事件验签
+const ts = req.headers.get("x-signature-timestamp") || "";
+const sigHex = req.headers.get("x-signature-ed25519") || "";
+let ok = false;
+try {
+ok = await crypto.subtle.verify("Ed25519", pub, unhex(sigHex),
+new TextEncoder().encode(ts + raw));
+} catch { ok = false;}
+if (!ok) return new Response("bad signature", { status: 401});
+
+if (payload.op === 0 && ["GROUP_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE"].includes(payload.t)) {
+ctx.waitUntil(handleDiange(env, payload.d || {}).catch((e) => feishuAlert(env, `处理异常：${e.message}`)));
+}
+return Response.json({ op: 12, d: 0});
+},
+};
