@@ -94,15 +94,15 @@ return songs;
 
 async function handleDiange(env, event) {
 const content = String(event.content || "").replace(/<@[^>]+>/g, "").trim();
-const m = content.match(/^点歌\s*(.+)$/);
-if (!m) return;
-const keyword = m[1].trim().slice(0, 50);
+const m = content.match(/^(点歌|歌词)\s*(.+)$/); const isRandom = /^(随机点歌|随机来一首|随机)$/.test(content);
+if (!m && !isRandom) return; const mode = isRandom ? "random" : m[1];
+const seeds = ["周杰伦","林俊杰","陈奕迅","邓紫棋","李荣浩","薛之谦","毛不易","汪苏泷","张杰","凤凰传奇","经典老歌","流行歌曲","民谣","摇滚"]; const keyword = isRandom ? seeds[Math.floor(Math.random()*seeds.length)] : m[2].trim().slice(0,50);
 const group = event.group_openid || (event.group || {}).id;
 const allowed = (env.DIANGE_GROUPS || "").split(",").map((s) => s.trim()).filter(Boolean);
 if (allowed.length &&!allowed.includes(group)) return;
 
 const [qqSongs, token] = await Promise.all([search(keyword, "qq"), accessToken(env)]);
-let song = pickSong(qqSongs, keyword), platform = "qq";
+const pool = qqSongs.filter((s)=>s.id&&s.name&&s.duration>60); let song = isRandom ? (pool[Math.floor(Math.random()*pool.length)]||null) : pickSong(qqSongs, keyword), platform = "qq";
 if (!song) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
 
 const send = (body) => fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
@@ -116,6 +116,7 @@ await send({ msg_type: 0, msg_id: event.id, content: `没找到「${keyword}」�
 return;
 }
 
+if (mode === "歌词") { try { const lr = await fetch(`${RESOLVER_API}/api/lyric?id=${song.id}&platform=${platform}`); const lyric = ((await lr.json()).data||{}).lyric||""; const plain = lyric.replace(/\[[^\]]*\]/g,"").split("\n").map((s)=>s.trim()).filter(Boolean).join("\n"); await send({msg_type:0,msg_id:event.id,msg_seq:1,content: plain ? `🎵 ${song.name} · ${song.artists||""}\n${plain}`.slice(0,1800) : `没找到《${song.name}》的歌词`}); } catch(e) { await send({msg_type:0,msg_id:event.id,msg_seq:1,content:"歌词获取失败，稍后再试"}); } return; }
 // 语音条优先：免费音源解析完整音频，群内直接听，不用会员
 try {
 const q = new URLSearchParams({ id: song.id, name: song.name, artists: song.artists || "", platform, quality: "128k"});
