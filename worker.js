@@ -96,14 +96,17 @@ async function handleDiange(env, event) {
 const content = String(event.content || "").replace(/<@[^>]+>/g, "").trim();
 const m = content.match(/^(点歌|歌词)\s*(.+)$/); const isRandom = /^(随机点歌|随机来一首|随机)$/.test(content);
 if (!m && !isRandom) return; const mode = isRandom ? "random" : m[1];
-const seeds = ["周杰伦","林俊杰","陈奕迅","邓紫棋","李荣浩","薛之谦","毛不易","汪苏泷","张杰","凤凰传奇","经典老歌","流行歌曲","民谣","摇滚"]; const keyword = isRandom ? seeds[Math.floor(Math.random()*seeds.length)] : m[2].trim().slice(0,50);
+const seeds = ["周杰伦","林俊杰","陈奕迅","邓紫棋","李荣浩","薛之谦","毛不易","汪苏泷","张杰","凤凰传奇","经典老歌","流行歌曲","民谣","摇滚"]; let keyword = isRandom ? seeds[Math.floor(Math.random()*seeds.length)] : m[2].trim().slice(0,50);
+let wantPlatform = null;
+const pm = keyword.match(/^(qq音乐|qq|网易云|网易|wy)\s*(.+)$/i);
+if (pm) { wantPlatform = /网易|wy/i.test(pm[1]) ? "wy" : "qq"; keyword = pm[2].trim(); }
 const group = event.group_openid || (event.group || {}).id;
 const allowed = (env.DIANGE_GROUPS || "").split(",").map((s) => s.trim()).filter(Boolean);
 if (allowed.length &&!allowed.includes(group)) return;
 
-const [qqSongs, token] = await Promise.all([search(keyword, "qq"), accessToken(env)]);
-const pool = qqSongs.filter((s)=>s.id&&s.name&&s.duration>60); let song = isRandom ? (pool[Math.floor(Math.random()*pool.length)]||null) : pickSong(qqSongs, keyword), platform = "qq";
-if (!song) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
+const [qqSongs, token] = await Promise.all([search(keyword, wantPlatform || "qq"), accessToken(env)]);
+const pool = qqSongs.filter((s)=>s.id&&s.name&&s.duration>60); let song = isRandom ? (pool[Math.floor(Math.random()*pool.length)]||null) : pickSong(qqSongs, keyword), platform = wantPlatform || "qq";
+if (!song && !wantPlatform) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
 
 const send = (body) => fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
 method: "POST",
