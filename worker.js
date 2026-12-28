@@ -32,7 +32,12 @@ keyCache = { priv, pub};
 return keyCache;
 }
 
+async function debugLog(text) {
+  try { await caches.default.put(new Request("https://cache.diange/debug"),
+    Response.json({ text, at: new Date().toISOString() }, { headers: { "Cache-Control": "max-age=3600" } })); } catch (e) {}
+}
 async function feishuAlert(env, text) {
+  await debugLog(text);
 if (!env.FEISHU_WEBHOOK_URL) return;
 try {
 await fetch(env.FEISHU_WEBHOOK_URL, {
@@ -115,18 +120,18 @@ return;
 try {
 const q = new URLSearchParams({ id: song.id, name: song.name, artists: song.artists || "", platform, quality: "128k"});
 const rr = await fetch(`${RESOLVER_API}/api/url?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
-const audio = ((await rr.json()).data || {}).url;
+const audio = ((await rr.json()).data || {}).url; globalThis.__dbg = `resolve ${rr.status} audio=${audio ? audio.slice(0,60) : "null"}`;
 if (audio) {
 const up = await fetch(`https://api.sgroup.qq.com/v2/groups/${group}/files`, {
 method: "POST",
 headers: { "Content-Type": "application/json", Authorization: `QQBot ${token}`},
 body: JSON.stringify({ file_type: 3, url: audio, srv_send_msg: false}),
 });
-const upData = await up.json();
+const upData = await up.json(); globalThis.__dbg += ` upload ${up.status} ${JSON.stringify(upData).slice(0,120)}`;
 if (upData.file_info) {
-await send({ msg_type: 0, msg_id: event.id, content: `🎵 ${song.name} · ${song.artists || ""}`});
-const vr = await send({ msg_type: 7, msg_id: event.id, media: { file_info: upData.file_info}});
-if (vr.ok) return;
+await send({ msg_type: 0, msg_id: event.id, msg_seq: 1, content: `🎵 ${song.name} · ${song.artists || ""}`});
+const vr = await send({ msg_type: 7, msg_id: event.id, msg_seq: 2, media: { file_info: upData.file_info}});
+globalThis.__dbg += ` voice ${vr.status} ${(await vr.clone().text()).slice(0,120)}`; if (vr.ok) return;
 }
 }
 } catch (e) { /* 降级卡片 */}
@@ -136,19 +141,20 @@ const url = platform === "qq"
 : `https://music.163.com/song?id=${song.id}`;
 const source = platform === "qq"? "QQ音乐": "网易云音乐";
 const r = await send({
-msg_type: 8, msg_id: event.id,
+msg_type: 8, msg_id: event.id, msg_seq: 3,
 card: { type: "tuwen", content: {
 title: String(song.name).slice(0, 50),
 description: `${song.artists || ""} · ${source}，点击播放`.slice(0, 200),
 url, pic_url: song.pic || "https://xinghe.victorhkok.cn/favicon.ico",
 }},
 });
-if (!r.ok) await feishuAlert(env, `卡片发送失败 HTTP ${r.status}`);
+if (!r.ok) await feishuAlert(env, `卡片发送失败 HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
 }
 
 export default {
 async fetch(req, env, ctx) {
 const url = new URL(req.url);
+if (req.method === "GET" && url.pathname === "/debug") { const hit = await caches.default.match(new Request("https://cache.diange/debug")); return hit || Response.json({ text: "none" }); }
 if (req.method === "GET") return new Response("xinghe-diange worker ok");
 if (url.pathname!== "/webhook") return new Response("not found", { status: 404});
 const raw = await req.text();
