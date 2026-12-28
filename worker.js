@@ -1,9 +1,9 @@
 // 星河点歌 Cloudflare Worker 版（Webhook 回调，24 小时在线）
-// QQ 开放平台 -> POST /webhook -> 搜星河接口 -> 图文卡片回群
-// 机密（Worker secrets）：QQBOT_SECRET、FEISHU_WEBHOOK_URL
-// 变量：QQBOT_APPID、DIANGE_GROUPS（group_openid 逗号分隔）
+// 群发「点歌+歌名」-> 搜歌 -> 免费音源解析 -> 语音条回群，失败降级图文卡片
+// 机密：QQBOT_SECRET、FEISHU_WEBHOOK_URL；变量：QQBOT_APPID、DIANGE_GROUPS
 
 const XINGHE_API = "https://xinghe.victorhkok.cn";
+const RESOLVER_API = "https://18767-agq7ztovg7ekpk5yasxkk3tvf4.instabox.tech";
 let tokenCache = { value: "", expires: 0};
 let keyCache = null;
 
@@ -74,9 +74,17 @@ return best;
 
 async function search(keyword, platform) {
 const q = new URLSearchParams({ q: keyword, limit: "10", platform});
+const cacheKey = new Request(`https://cache.diange/search?${q}`);
+const cache = caches.default;
+const hit = await cache.match(cacheKey);
+if (hit) return (await hit.json()).songs || [];
 const r = await fetch(`${XINGHE_API}/api/search?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
 const data = await r.json();
-return (data.data || {}).songs || [];
+const songs = (data.data || {}).songs || [];
+if (songs.length) {
+await cache.put(cacheKey, Response.json({ songs}, { headers: { "Cache-Control": "max-age=600"}}));
+}
+return songs;
 }
 
 async function handleDiange(env, event) {
@@ -88,31 +96,52 @@ const group = event.group_openid || (event.group || {}).id;
 const allowed = (env.DIANGE_GROUPS || "").split(",").map((s) => s.trim()).filter(Boolean);
 if (allowed.length &&!allowed.includes(group)) return;
 
-let song = pickSong(await search(keyword, "qq"), keyword), platform = "qq";
+const [qqSongs, token] = await Promise.all([search(keyword, "qq"), accessToken(env)]);
+let song = pickSong(qqSongs, keyword), platform = "qq";
 if (!song) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
 
-let payload;
+const send = (body) => fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
+method: "POST",
+headers: { "Content-Type": "application/json", Authorization: `QQBot ${token}`},
+body: JSON.stringify(body),
+});
+
 if (!song) {
-payload = { msg_type: 0, msg_id: event.id, content: `没找到「${keyword}」，换个歌名或加上歌手试试`};
-} else {
+await send({ msg_type: 0, msg_id: event.id, content: `没找到「${keyword}」，换个歌名或加上歌手试试`});
+return;
+}
+
+// 语音条优先：免费音源解析完整音频，群内直接听，不用会员
+try {
+const q = new URLSearchParams({ id: song.id, name: song.name, artists: song.artists || "", platform, quality: "128k"});
+const rr = await fetch(`${RESOLVER_API}/api/url?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
+const audio = ((await rr.json()).data || {}).url;
+if (audio) {
+const up = await fetch(`https://api.sgroup.qq.com/v2/groups/${group}/files`, {
+method: "POST",
+headers: { "Content-Type": "application/json", Authorization: `QQBot ${token}`},
+body: JSON.stringify({ file_type: 3, url: audio, srv_send_msg: false}),
+});
+const upData = await up.json();
+if (upData.file_info) {
+await send({ msg_type: 0, msg_id: event.id, content: `🎵 ${song.name} · ${song.artists || ""}`});
+const vr = await send({ msg_type: 7, msg_id: event.id, media: { file_info: upData.file_info}});
+if (vr.ok) return;
+}
+}
+} catch (e) { /* 降级卡片 */}
+
 const url = platform === "qq"
 ? `https://y.qq.com/n/ryqq/songDetail/${song.id}`
 : `https://music.163.com/song?id=${song.id}`;
 const source = platform === "qq"? "QQ音乐": "网易云音乐";
-payload = {
+const r = await send({
 msg_type: 8, msg_id: event.id,
 card: { type: "tuwen", content: {
 title: String(song.name).slice(0, 50),
 description: `${song.artists || ""} · ${source}，点击播放`.slice(0, 200),
 url, pic_url: song.pic || "https://xinghe.victorhkok.cn/favicon.ico",
 }},
-};
-}
-const token = await accessToken(env);
-const r = await fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
-method: "POST",
-headers: { "Content-Type": "application/json", Authorization: `QQBot ${token}`},
-body: JSON.stringify(payload),
 });
 if (!r.ok) await feishuAlert(env, `卡片发送失败 HTTP ${r.status}`);
 }
@@ -137,7 +166,6 @@ return Response.json({ plain_token, signature: hex(sig)});
 }
 if (payload.op === 1) return Response.json({ op: 11, d: payload.d});
 
-// op 0 事件验签
 const ts = req.headers.get("x-signature-timestamp") || "";
 const sigHex = req.headers.get("x-signature-ed25519") || "";
 let ok = false;
