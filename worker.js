@@ -121,7 +121,17 @@ if (mode === "歌词") { try { const lr = await fetch(`${RESOLVER_API}/api/lyric
 try {
 const q = new URLSearchParams({ id: song.id, name: song.name, artists: song.artists || "", platform, quality: "128k"});
 const rr = await fetch(`${RESOLVER_API}/api/url?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
-const audio = ((await rr.json()).data || {}).url; globalThis.__dbg = `resolve ${rr.status} audio=${audio ? audio.slice(0,60) : "null"}`;
+let audio = ((await rr.json()).data || {}).url;
+if (!audio) { const alt = pickSong(await search(song.name + " " + (song.artists||""), platform === "qq" ? "wy" : "qq"), song.name); if (alt) { const q2 = new URLSearchParams({id: alt.id, name: alt.name, artists: alt.artists||"", platform: platform === "qq" ? "wy" : "qq", quality: "128k"}); const rr2 = await fetch(`${RESOLVER_API}/api/url?${q2}`); audio = ((await rr2.json()).data || {}).url; } } globalThis.__dbg = `resolve ${rr.status} audio=${audio ? audio.slice(0,60) : "null"}`;
+if (!audio && env.NETEASE_COOKIE) {
+const wySong = platform === "wy" ? song : pickSong(await search(song.name + " " + (song.artists||""), "wy"), song.name);
+if (wySong) {
+const cookie = env.NETEASE_COOKIE.includes("MUSIC_U=") ? env.NETEASE_COOKIE : `MUSIC_U=${env.NETEASE_COOKIE}`;
+const nr = await fetch(`https://music.163.com/api/song/enhance/player/url/v1?ids=[${wySong.id}]&level=standard&encodeType=mp3`, { headers: { Cookie: cookie, Referer: "https://music.163.com/", "User-Agent": "Mozilla/5.0" } });
+const nd = await nr.json();
+audio = ((nd.data || [])[0] || {}).url || null;
+}
+}
 if (audio) {
 const up = await fetch(`https://api.sgroup.qq.com/v2/groups/${group}/files`, {
 method: "POST",
