@@ -1,6 +1,6 @@
 # 星河点歌（xinghe-qq-diange）
 
-QQ 开放平台官方机器人「星河点歌」：群成员在 QQ 群里发「点歌+歌名」（如 `点歌晴天`），机器人调用星河音乐搜索接口选出最佳匹配，回一张图文卡片（`msg_type=8`），点击跳转 QQ音乐 / 网易云歌曲页播放。
+QQ 开放平台官方机器人「星河点歌」：群成员在 QQ 群里发「点歌+歌名」（如 `点歌晴天`），机器人调用星河音乐搜索接口选出最佳匹配，直接回语音条在群里听，也可指定平台（`点歌qq 晴天` / `点歌网易云 晴天`）和查歌词（`歌词晴天`）。
 
 不用 QQ 小号协议端，只用官方机器人接口。官方接口没有 QQ音乐原生音乐卡片，图文卡片是官方形态下的最接近方案；卡片底部域名由 QQ 客户端渲染，无法隐藏。
 
@@ -23,7 +23,7 @@ QQ 开放平台官方机器人「星河点歌」：群成员在 QQ 群里发「�
 
 ## 部署
 
-当前部署在 ir5c `~/xinghe-diange/`，systemd user 服务 `xinghe-diange` 开机自启。
+当前线上版是 `worker.js`，部署在 Cloudflare Workers（Webhook 回调）；`qq_official_service.py` 是早期 WebSocket 长连接版，保留备查。Worker 机密/变量：`QQBOT_APPID`、`QQBOT_SECRET`、`DIANGE_GROUPS`、`FEISHU_WEBHOOK_URL`，在 Cloudflare 后台填，绝不进仓库。
 
 ```bash
 mkdir -p ~/xinghe-diange && cd ~/xinghe-diange

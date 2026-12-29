@@ -85,6 +85,7 @@ const hit = await cache.match(cacheKey);
 if (hit) return (await hit.json()).songs || [];
 const r = await fetch(`${XINGHE_API}/api/search?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
 const data = await r.json();
+if (data.code !== 0) return null;
 const songs = (data.data || {}).songs || [];
 if (songs.length) {
 await cache.put(cacheKey, Response.json({ songs}, { headers: { "Cache-Control": "max-age=600"}}));
@@ -104,9 +105,11 @@ const group = event.group_openid || (event.group || {}).id;
 const allowed = (env.DIANGE_GROUPS || "").split(",").map((s) => s.trim()).filter(Boolean);
 if (allowed.length &&!allowed.includes(group)) return;
 
-const [qqSongs, token] = await Promise.all([search(keyword, wantPlatform || "qq"), accessToken(env)]);
+const [qqResult, token] = await Promise.all([search(keyword, wantPlatform || "qq"), accessToken(env)]);
+const qqFailed = qqResult === null;
+const qqSongs = qqResult || [];
 const pool = qqSongs.filter((s)=>s.id&&s.name&&s.duration>60); let song = isRandom ? (pool[Math.floor(Math.random()*pool.length)]||null) : pickSong(qqSongs, keyword), platform = wantPlatform || "qq";
-if (!song && !wantPlatform) { song = pickSong(await search(keyword, "wy"), keyword); platform = "wy";}
+if (!song && !wantPlatform) { song = pickSong((await search(keyword, "wy")) || [], keyword); platform = "wy";}
 
 const send = (body) => fetch(`https://api.sgroup.qq.com/v2/groups/${group}/messages`, {
 method: "POST",
@@ -115,7 +118,7 @@ body: JSON.stringify(body),
 });
 
 if (!song) {
-await send({ msg_type: 0, msg_id: event.id, content: `没找到「${keyword}」，换个歌名或加上歌手试试`});
+await send({ msg_type: 0, msg_id: event.id, content: (wantPlatform === "qq" && qqFailed) ? "QQ音乐搜索暂时故障，换「点歌网易云 歌名 歌手」试试" : `没找到「${keyword}」，换个歌名或加上歌手试试`});
 return;
 }
 
@@ -125,10 +128,10 @@ try {
 const q = new URLSearchParams({ id: song.id, name: song.name, artists: song.artists || "", platform, quality: "128k"});
 const rr = await fetch(`${RESOLVER_API}/api/url?${q}`, { headers: { "User-Agent": "Mozilla/5.0 (xinghe-qq-bot)"}});
 let audio = null; try { audio = ((await rr.json()).data || {}).url; } catch (e) {}
-if (!audio) { const alt = pickSong(await search(song.name + " " + (song.artists||""), platform === "qq" ? "wy" : "qq"), song.name); if (alt) { const q2 = new URLSearchParams({id: alt.id, name: alt.name, artists: alt.artists||"", platform: platform === "qq" ? "wy" : "qq", quality: "128k"}); const rr2 = await fetch(`${RESOLVER_API}/api/url?${q2}`); try { audio = ((await rr2.json()).data || {}).url; } catch (e) {} } } globalThis.__dbg = `resolve ${rr.status} audio=${audio ? audio.slice(0,60) : "null"}`;
+if (!audio) { const alt = pickSong((await search(song.name + " " + (song.artists||""), platform === "qq" ? "wy" : "qq")) || [], song.name); if (alt) { const q2 = new URLSearchParams({id: alt.id, name: alt.name, artists: alt.artists||"", platform: platform === "qq" ? "wy" : "qq", quality: "128k"}); const rr2 = await fetch(`${RESOLVER_API}/api/url?${q2}`); try { audio = ((await rr2.json()).data || {}).url; } catch (e) {} } } globalThis.__dbg = `resolve ${rr.status} audio=${audio ? audio.slice(0,60) : "null"}`;
 if (audio) { try { const hr = await fetch(audio, { method: "HEAD" }); const len = Number(hr.headers.get("content-length") || 0); if (len && len < 800000) audio = null; } catch (e) {} }
 if (!audio && env.NETEASE_COOKIE) {
-const wySong = platform === "wy" ? song : pickSong(await search(song.name + " " + (song.artists||""), "wy"), song.name);
+const wySong = platform === "wy" ? song : pickSong((await search(song.name + " " + (song.artists||""), "wy")) || [], song.name);
 if (wySong) {
 const cookie = env.NETEASE_COOKIE.includes("MUSIC_U=") ? env.NETEASE_COOKIE : `MUSIC_U=${env.NETEASE_COOKIE}`;
 const nr = await fetch(`https://music.163.com/api/song/enhance/player/url/v1?ids=[${wySong.id}]&level=standard&encodeType=mp3`, { headers: { Cookie: cookie, Referer: "https://music.163.com/", "User-Agent": "Mozilla/5.0" } });
